@@ -1,4 +1,8 @@
-from chatlog_cleaner import mask_pii, sort_messages
+from pathlib import Path
+
+import pytest
+
+from chatlog_cleaner import load_chat, mask_pii, sort_messages
 
 
 # ---------- mask_pii ----------
@@ -60,3 +64,92 @@ def test_sort_messages_does_not_change_input():
 # boundary: an empty list
 def test_sort_messages_empty_list():
     assert sort_messages([]) == []
+
+
+# ---------- load_chat ----------
+
+EXAMPLE_CHAT = Path(__file__).resolve().parent.parent / "examples" / "chat.txt"
+
+
+# normal: the example from the docstring, found from any working directory
+def test_load_chat_docstring_example():
+    assert load_chat(EXAMPLE_CHAT)[0] == "[2026-11-09 14:05] 민수: 안녕하세요"
+
+
+# normal: a str path works as well as a Path
+def test_load_chat_accepts_str_path(tmp_path):
+    f = tmp_path / "chat.txt"
+    f.write_bytes("안녕\n".encode("utf-8"))
+    assert load_chat(str(f)) == ["안녕"]
+
+
+# normal: a UTF-8 file with BOM and \r\n line endings
+def test_load_chat_removes_bom_and_crlf(tmp_path):
+    f = tmp_path / "bom.txt"
+    f.write_bytes("\ufeff첫째\r\n둘째\r\n".encode("utf-8"))
+    assert load_chat(f) == ["첫째", "둘째"]
+
+
+# normal: \n, \r\n and \r mixed in one file
+def test_load_chat_mixed_line_endings(tmp_path):
+    f = tmp_path / "mixed.txt"
+    f.write_bytes("하나\n둘\r\n셋\r넷".encode("utf-8"))
+    assert load_chat(f) == ["하나", "둘", "셋", "넷"]
+
+
+# normal: other line separators such as \u2028 stay inside the line
+def test_load_chat_keeps_other_separators(tmp_path):
+    f = tmp_path / "sep.txt"
+    f.write_bytes("안녕\u2028반가워\x0c또\n둘째\n".encode("utf-8"))
+    assert load_chat(f) == ["안녕\u2028반가워\x0c또", "둘째"]
+
+
+# normal: a CP949 file is read again as CP949
+def test_load_chat_reads_cp949(tmp_path):
+    f = tmp_path / "cp949.txt"
+    f.write_bytes("안녕하세요\r\n반가워요\r\n".encode("cp949"))
+    assert load_chat(f) == ["안녕하세요", "반가워요"]
+
+
+# boundary: empty lines in the middle are kept, the last newline adds no line
+def test_load_chat_keeps_inner_empty_lines(tmp_path):
+    f = tmp_path / "blank.txt"
+    f.write_bytes("첫째\n\n셋째\n".encode("utf-8"))
+    assert load_chat(f) == ["첫째", "", "셋째"]
+
+
+# boundary: an empty file gives an empty list
+def test_load_chat_empty_file(tmp_path):
+    f = tmp_path / "empty.txt"
+    f.write_bytes(b"")
+    assert load_chat(f) == []
+
+
+# boundary: a file with only a BOM gives an empty list
+def test_load_chat_bom_only(tmp_path):
+    f = tmp_path / "bom_only.txt"
+    f.write_bytes(b"\xef\xbb\xbf")
+    assert load_chat(f) == []
+
+
+# boundary: the original file is not changed
+def test_load_chat_does_not_change_file(tmp_path):
+    f = tmp_path / "chat.txt"
+    data = "\ufeff첫째\r\n둘째".encode("utf-8")
+    f.write_bytes(data)
+    load_chat(f)
+    assert f.read_bytes() == data
+
+
+# error: a file that does not exist
+def test_load_chat_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_chat(tmp_path / "no_such_file.txt")
+
+
+# error: a file that is neither UTF-8 nor CP949
+def test_load_chat_neither_utf8_nor_cp949(tmp_path):
+    f = tmp_path / "bad.txt"
+    f.write_bytes(b"\xff\xff")
+    with pytest.raises(UnicodeDecodeError):
+        load_chat(f)

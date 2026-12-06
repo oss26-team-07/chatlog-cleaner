@@ -52,7 +52,8 @@ def load_chat(path):
 
     Returns:
         list[str]: One string per line, without trailing newlines.
-        Both ``\\n`` and ``\\r\\n`` line endings are handled. An empty
+        ``\\n``, ``\\r\\n`` and ``\\r`` line endings are handled. Other
+        characters, such as ``\\u2028``, stay inside the line. An empty
         file gives an empty list. The original file is not modified.
 
     Raises:
@@ -68,7 +69,19 @@ def load_chat(path):
         >>> load_chat("examples/chat.txt")[0]
         '[2026-11-09 14:05] 민수: 안녕하세요'
     """
-    raise NotImplementedError
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp949")
+    # str.splitlines() would also break lines at characters such as
+    # \u2028 or \x0c, which can appear inside a message. Only \r\n,
+    # \n and \r end a line here.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 def parse_messages(lines):

@@ -3,9 +3,8 @@
 Input format:
     One message per line, written as ``[time] speaker: content``,
     for example ``[2026-11-09 14:05] 민수: 안녕``. This is the format
-    of this project. The export formats of KakaoTalk are not supported
-    yet: the PC version writes ``[민수] [오후 2:05] 안녕`` and the mobile
-    version writes ``2026년 11월 9일 오후 2:05, 민수 : 안녕``.
+    of this project. KakaoTalk and IRC forms are supported in optional
+    compatibility mode.
 
 Processing order:
     1. ``load_chat``: read the file into lines.
@@ -30,6 +29,7 @@ Out of scope:
     numbers and emails; translation; images and file attachments.
 """
 
+import datetime
 import re
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -39,7 +39,7 @@ _PHONE_RE = re.compile(
 )
 
 
-def load_chat(path):
+def load_chat(path): #读取
     """Read a chat log file and return its lines.
 
     The file is read as UTF-8 first. A byte order mark (BOM) at the
@@ -84,7 +84,239 @@ def load_chat(path):
     return lines
 
 
-def parse_messages(lines):
+_KOREAN_DATE = re.compile(r"\d{4}년\s+\d{1,2}월\s+\d{1,2}일(?:\s+[월화수목금토일]요일)?")
+_DATE = (r"(?:[0-9]{4}(?:-[0-9]{1,2}-|\.[0-9]{1,2}\.|/[0-9]{1,2}/)[0-9]{1,2}"
+         r"|[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}|[0-9]{4}[년年] ?[0-9]{1,2}[월月] ?[0-9]{1,2}[일日])")
+_AMPM = r"(?:오전|오후|AM|PM|上午|下午)"
+_CLOCK = rf"(?:{_AMPM} )?[0-9]{{1,2}}:[0-9]{{2}}(?: {_AMPM})?"
+_STAMP = rf"(?:{_DATE} )?{_CLOCK}"
+_TIMESTAMP = re.compile(_STAMP, re.IGNORECASE)
+_DATE_PREFIX = re.compile(rf"{_DATE} ")
+_REPAIR_HEAD = re.compile(rf"({_STAMP})[ \t]+(.+)", re.IGNORECASE)
+_MISSING_OPEN = re.compile(rf"{_STAMP}[\]］】〕]", re.IGNORECASE)
+_PLAIN_HEAD = re.compile(rf"({_DATE} {_CLOCK})(?:[ \t]*(?P<comma>[,，])[ \t]*|[ \t]+)(.+)", re.IGNORECASE)
+_BRACKETS = {"[": "]", "［": "］", "【": "】", "〔": "〕"}
+_LINE_END = re.compile(r"\r\n|\r|\n")
+_INVISIBLE = "\ufeff\u200b\u200c\u200d\u2060"
+_LEADING = re.compile(rf"^[\s{_INVISIBLE}]+")
+_NICK = re.compile(r"[^\W\d][\w.@+\-]*")
+_IRC = re.compile(r"(?:<([^<>\s]+)>[ \t]*|\*[ \t]+([^\s*]+)[ \t]+)(.*)")
+_NOTICE = re.compile(r"(?:===|-!-|\*\*\*)[ \t]+\S")
+_MONTH_NAMES = ("January February March April May June July August September "
+                "October November December").split()
+_MONTHS = {form: i for i, name in enumerate(_MONTH_NAMES, 1)
+           for form in (name.lower(), name[:3].lower())}
+_WEEKDAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+_WEEKDAY = re.compile(
+    r"(?:[월화수목금토일]요일|(?:星期|周|週)[一二三四五六日天]|"
+    r"[월화수목금토일日月火水木金土]|" +
+    "|".join(f"{day}|{day[:3]}" for day in _WEEKDAYS) + ")", re.IGNORECASE | re.ASCII
+)
+_NUMERIC_DATE = re.compile(
+    r"([0-9]{4}) ?[-./년年] ?([0-9]{1,2}) ?[-./월月] ?([0-9]{1,2})[일日.]?"
+)
+_US_DATE = re.compile(r"([0-9]{1,2}) ?/ ?([0-9]{1,2}) ?/ ?([0-9]{4})")
+_MONTH_FIRST = re.compile(r"([A-Za-z]+)\.? ([0-9]{1,2})(?:st|nd|rd|th)?,? ([0-9]{4})")
+_DAY_FIRST = re.compile(r"([0-9]{1,2})(?:st|nd|rd|th)? ([A-Za-z]+)\.?,? ([0-9]{4})")
+
+
+def _iso_date(year, month, day):
+    try:
+        return datetime.date(int(year), int(month), int(day)).isoformat()
+    except ValueError:
+        return None
+
+
+def _separator_date(line):
+    # Normalize whitespace before matching; adjacent variable quantifiers
+    # over raw spaces previously caused excessive backtracking.
+    words = line.strip(" \t-=─━—–~*#_·•<>()（）[]［］【】〔〕").split()
+    if words and _WEEKDAY.fullmatch(words[0].strip(",.()（）")):
+        words.pop(0)
+    if words and _WEEKDAY.fullmatch(words[-1].strip(",.()（）")):
+        words.pop()
+    candidate = " ".join(words)
+    if match := _NUMERIC_DATE.fullmatch(candidate):
+        return _iso_date(*match.groups())
+    if match := _US_DATE.fullmatch(candidate):
+        month, day, year = match.groups()
+        return _iso_date(year, month, day)
+    if match := _MONTH_FIRST.fullmatch(candidate):
+        name, day, year = match.groups()
+    elif match := _DAY_FIRST.fullmatch(candidate):
+        day, name, year = match.groups()
+    else:
+        return None
+    month = _MONTHS.get(name.lower())
+    return _iso_date(year, month, day) if month else None
+
+
+def _strict_header(line):
+    if not line.startswith("["):
+        return None
+    stamp, close, rest = line[1:].partition("]")
+    if not close:
+        return None
+    speaker, separator, body = rest.partition(": ")
+    return (stamp, speaker.strip(), body) if separator else (stamp, "", rest)
+
+
+def _bracket_field(line):
+    close = _BRACKETS.get(line[:1])
+    if close:
+        field, separator, rest = line[1:].partition(close)
+        if separator:
+            return field, rest
+    return None
+
+
+def _speaker_parts(rest):
+    """Return speaker, body, and whether the delimiter was ambiguous."""
+    rest = rest.lstrip()
+    if irc := _IRC.fullmatch(rest):
+        return (irc[1] or irc[2]).lstrip("@+%&~"), irc[3], False
+    colon = re.search(r"[:：]", rest)
+    if colon is None:
+        return "", rest, False
+    speaker = rest[:colon.start()].strip()
+    body = rest[colon.end():]
+    if speaker and body[:1].isspace():
+        return speaker, body, False
+    if _NICK.fullmatch(speaker) and body and not body.startswith("//"):
+        return speaker, body, False
+    return "", rest, True
+
+
+def _repair_missing_close(line):
+    if line[:1] not in _BRACKETS:
+        return None
+    if match := _REPAIR_HEAD.fullmatch(line[1:]):
+        stamp, rest = match.groups()
+        speaker, separator, body = rest.partition(": ")
+        # The second delimiter must already be present.
+        if separator and _NICK.fullmatch(speaker.strip()):
+            return stamp, speaker.strip(), body, False
+    return None
+
+
+def _compat_header(line):
+    if fields := _bracket_field(line):
+        field, rest = fields
+        if _TIMESTAMP.fullmatch(field.strip()):
+            return (field.strip(), *_speaker_parts(rest))
+        second = _bracket_field(rest.lstrip())
+        if second and _NICK.fullmatch(field.strip()) and _TIMESTAMP.fullmatch(second[0].strip()):
+            return second[0].strip(), field.strip(), second[1], False
+    if repair := _repair_missing_close(line):
+        return repair
+    if match := _PLAIN_HEAD.fullmatch(line):
+        speaker, body, ambiguous = _speaker_parts(match[3])
+        if match["comma"] or speaker:
+            return match[1], speaker, body, ambiguous
+    return None
+
+
+def _physical_lines(lines):
+    for item in (lines,) if isinstance(lines, str) else lines:
+        if not isinstance(item, str):
+            raise TypeError(f"each line must be str, not {type(item).__name__}")
+        parts = _LINE_END.split(item)
+        if len(parts) > 1 and parts[-1] == "":
+            parts.pop()
+        yield from parts
+
+
+def _trim_compatible_text(text):
+    start, end = 0, len(text)
+    while start < end and (text[start].isspace() or text[start] in _INVISIBLE):
+        start += 1
+    while end > start and (text[end - 1].isspace() or text[end - 1] in _INVISIBLE):
+        end -= 1
+    return text[start:end]
+
+
+class _MessageBuffer:
+    """Track whether continuations have a current message to attach to."""
+
+    def __init__(self, trim=str.strip):
+        self.messages = []
+        self.current = None
+        self.parts = []
+        self.trim = trim
+
+    def flush(self):
+        if self.current is not None:
+            self.current["text"] = self.trim("\n".join(self.parts))
+            self.messages.append(self.current)
+        self.current = None
+        self.parts = []
+
+    def start(self, stamp, speaker, body):
+        self.flush()
+        self.current = {"time": stamp, "speaker": speaker}
+        self.parts = [body]
+
+    def preserve(self, line, number):
+        if self.current is None:
+            self.start("", "", line)
+        self.current.setdefault("unparsed", []).append(
+            {"line_number": number, "raw_line": line}
+        )
+
+
+def _parse_strict(lines):
+    buffer = _MessageBuffer()
+    for line in lines:
+        if not line.strip() or _KOREAN_DATE.fullmatch(line.strip(" -\t")):
+            continue
+        fields = _strict_header(line)
+        if fields is not None:
+            buffer.start(*fields)
+        elif buffer.current is not None:
+            buffer.parts.append(line)
+    buffer.flush()
+    return buffer.messages
+
+
+def _add_compat_message(buffer, fields, date, raw, number):
+    stamp, speaker, body, ambiguous = fields
+    if date and not _DATE_PREFIX.match(stamp):
+        stamp = f"{date} {stamp}"
+    buffer.start(stamp, speaker, body)
+    if ambiguous:
+        buffer.preserve(raw, number)
+
+
+def _keep_continuation(buffer, line, raw, number):
+    if buffer.current is not None:
+        buffer.parts.append(raw)
+    orphan = buffer.current is None or not buffer.current["time"]
+    header_like = line[:1] in _BRACKETS or _MISSING_OPEN.match(line) or _PLAIN_HEAD.fullmatch(line)
+    if orphan or header_like:
+        buffer.preserve(raw, number)
+
+
+def _parse_compatible(lines):
+    buffer = _MessageBuffer(_trim_compatible_text)
+    date = None
+    for number, raw in enumerate(lines, 1):
+        line = _LEADING.sub("", raw)
+        if not line:
+            continue
+        if separator := _separator_date(line):
+            date = separator
+            buffer.flush()
+        elif fields := _compat_header(line):
+            _add_compat_message(buffer, fields, date, raw, number)
+        elif _NOTICE.match(line) and buffer.current and buffer.current["time"]:
+            buffer.start(buffer.current["time"], "", line)
+        else:
+            _keep_continuation(buffer, line, raw, number)
+    buffer.flush()
+    return buffer.messages
+
+
+def parse_messages(lines, *, compatible=False):
     """Split each line into time, speaker, and content.
 
     Each line is handled by the first rule that matches:
@@ -128,8 +360,17 @@ def parse_messages(lines):
         [{'time': '2026-11-09 14:05', 'speaker': '민수', 'text': '안녕\\n반가워'}]
         >>> parse_messages(["[2026-11-09 14:06] 지은님이 들어왔습니다."])
         [{'time': '2026-11-09 14:06', 'speaker': '', 'text': '지은님이 들어왔습니다.'}]
+
+    With compatible=True, recognize IRC and KakaoTalk headers and additional
+    date separators. Remember their date and close the current message.
+    Allow one missing delimiter only when the timestamp and speaker delimit
+    it clearly. Ambiguous lines stay in the current message, or get a
+    standalone record with empty time and speaker if there is no message.
+    Their original text (excluding line endings) and 1-based physical line
+    number are recorded in the optional unparsed list on that message.
     """
-    raise NotImplementedError
+    physical = _physical_lines(lines)
+    return _parse_compatible(physical) if compatible else _parse_strict(physical)
 
 
 def normalize_time(raw):

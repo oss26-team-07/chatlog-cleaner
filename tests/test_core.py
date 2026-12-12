@@ -1,6 +1,7 @@
 
-from chatlog_cleaner import mask_pii, sort_messages, normalize_time
 import pytest
+
+from chatlog_cleaner import mask_pii, normalize_time, remove_system_messages, sort_messages
 
 
 # ---------- mask_pii ----------
@@ -135,6 +136,12 @@ def test_normalize_time_invalid_times():
     ]:
         with pytest.raises(ValueError):
             normalize_time(raw)
+
+
+# error: multiple AM/PM indicators
+def test_normalize_time_multiple_am_pm_indicators():
+    with pytest.raises(ValueError, match="Multiple AM/PM indicators"):
+        normalize_time("2026-11-09 AM 2:05 PM")
 
 
 # error: unsupported formats

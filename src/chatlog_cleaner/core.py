@@ -164,10 +164,10 @@ def normalize_time(raw):
     raw = raw.strip()
 
     date_patterns = [
-        (r"(\d{4})-(\d{1,2})-(\d{1,2})", "ymd"),
-        (r"(\d{4})\.(\d{1,2})\.(\d{1,2})", "ymd"),
-        (r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일", "ymd"),
-        (r"(\d{1,2})/(\d{1,2})/(\d{4})", "mdy"),
+        (r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})", "ymd"),
+        (r"([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})", "ymd"),
+        (r"([0-9]{4})년\s*([0-9]{1,2})월\s*([0-9]{1,2})일", "ymd"),
+        (r"([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})", "mdy"),
     ]
 
     date_match = None
@@ -193,7 +193,7 @@ def normalize_time(raw):
 
     time_pattern = (
         r"(?:(오전|오후|AM|PM)\s*)?"
-        r"(\d{1,2}):(\d{2})"
+        r"([0-9]{1,2}):([0-9]{2})"
         r"(?:\s*(AM|PM))?"
     )
 
@@ -228,7 +228,10 @@ def normalize_time(raw):
     except ValueError as exc:
         raise ValueError(f"Invalid date or time: {raw}") from exc
 
-    return result.strftime("%Y-%m-%d %H:%M")
+    return (
+        f"{result.year:04d}-{result.month:02d}-{result.day:02d} "
+        f"{result.hour:02d}:{result.minute:02d}"
+    )
 
 
 def sort_messages(messages):

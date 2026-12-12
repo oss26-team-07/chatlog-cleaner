@@ -16,9 +16,19 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 
+[project.optional-dependencies]
+ai = ["huggingface-hub>=0.32,<2"]
+
+[project.scripts]
+chatlog-cleaner-install-ai = "chatlog_cleaner._models:main"
+
 [project.urls]
 Homepage = "https://github.com/oss26-team-07/chatlog-cleaner"
 Documentation = "https://oss26-team-07.github.io/chatlog-cleaner/"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/chatlog_cleaner"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "examples", "docs", "mkdocs.yml", "LICENSE"]
+exclude = ["*.gguf"]

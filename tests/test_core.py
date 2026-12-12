@@ -66,6 +66,49 @@ def test_sort_messages_does_not_change_input():
 def test_sort_messages_empty_list():
     assert sort_messages([]) == []
 
+# ---------- remove_system_messages ----------
+
+# normal: the example from the docstring
+def test_remove_system_messages_docstring_example():
+    msgs = [{"text": "민수님이 들어왔습니다."}, {"text": "hi"}]
+    assert remove_system_messages(msgs) == [{"text": "hi"}]
+
+
+# normal: all four patterns are removed when speaker is ''
+def test_remove_system_messages_all_patterns():
+    msgs = [{"speaker": "", "text": "민수님이 들어왔습니다."},
+            {"speaker": "", "text": "민수님이 나갔습니다."},
+            {"speaker": "", "text": "지영님이 민수님을 초대했습니다."},
+            {"speaker": "", "text": "지영님이 민수님을 내보냈습니다."}]
+    assert remove_system_messages(msgs) == []
+
+
+# normal: a person who types a pattern is kept
+def test_remove_system_messages_keeps_person_message():
+    msgs = [{"speaker": "민수", "text": "철수님이 들어왔습니다 ㅋㅋ"}]
+    assert remove_system_messages(msgs) == msgs
+
+
+# boundary: unknown system text is kept
+def test_remove_system_messages_keeps_unknown_pattern():
+    msgs = [{"speaker": "", "text": "채팅방 이름이 변경되었습니다."}]
+    assert remove_system_messages(msgs) == msgs
+
+
+# normal: order is kept and input is not changed
+def test_remove_system_messages_keeps_order_and_input():
+    msgs = [{"speaker": "민수", "text": "a"},
+            {"speaker": "", "text": "민수님이 나갔습니다."},
+            {"speaker": "지영", "text": "b"}]
+    result = remove_system_messages(msgs)
+    assert [m["text"] for m in result] == ["a", "b"]
+    assert len(msgs) == 3
+
+
+# boundary: an empty list
+def test_remove_system_messages_empty_list():
+    assert remove_system_messages([]) == []
+
 
 # ---------- load_chat ----------
 
@@ -371,47 +414,3 @@ def test_no_numeric_evidence_preserves_whole_document_for_inference(monkeypatch)
 
     monkeypatch.setattr(_ai, "parse_ai_messages", capture)
     assert [row["text"] for row in parse_messages(lines)] == lines
-
-
-# ---------- remove_system_messages ----------
-
-# normal: the example from the docstring
-def test_remove_system_messages_docstring_example():
-    msgs = [{"text": "민수님이 들어왔습니다."}, {"text": "hi"}]
-    assert remove_system_messages(msgs) == [{"text": "hi"}]
-
-
-# normal: all four patterns are removed when speaker is ''
-def test_remove_system_messages_all_patterns():
-    msgs = [{"speaker": "", "text": "민수님이 들어왔습니다."},
-            {"speaker": "", "text": "민수님이 나갔습니다."},
-            {"speaker": "", "text": "지영님이 민수님을 초대했습니다."},
-            {"speaker": "", "text": "지영님이 민수님을 내보냈습니다."}]
-    assert remove_system_messages(msgs) == []
-
-
-# normal: a person who types a pattern is kept
-def test_remove_system_messages_keeps_person_message():
-    msgs = [{"speaker": "민수", "text": "철수님이 들어왔습니다 ㅋㅋ"}]
-    assert remove_system_messages(msgs) == msgs
-
-
-# boundary: unknown system text is kept
-def test_remove_system_messages_keeps_unknown_pattern():
-    msgs = [{"speaker": "", "text": "채팅방 이름이 변경되었습니다."}]
-    assert remove_system_messages(msgs) == msgs
-
-
-# normal: order is kept and input is not changed
-def test_remove_system_messages_keeps_order_and_input():
-    msgs = [{"speaker": "민수", "text": "a"},
-            {"speaker": "", "text": "민수님이 나갔습니다."},
-            {"speaker": "지영", "text": "b"}]
-    result = remove_system_messages(msgs)
-    assert [m["text"] for m in result] == ["a", "b"]
-    assert len(msgs) == 3
-
-
-# boundary: an empty list
-def test_remove_system_messages_empty_list():
-    assert remove_system_messages([]) == []

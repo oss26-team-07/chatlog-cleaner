@@ -283,6 +283,13 @@ def sort_messages(messages):
     """
     return sorted(messages, key=lambda message: message["time"])
 
+SYSTEM_PATTERNS = (
+    "님이 들어왔습니다",
+    "님이 나갔습니다",
+    "님을 초대했습니다",
+    "님을 내보냈습니다",
+)
+
 
 SYSTEM_PATTERNS = (
     "님이 들어왔습니다",

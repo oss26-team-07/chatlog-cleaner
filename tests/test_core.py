@@ -1,4 +1,6 @@
-from chatlog_cleaner import mask_pii, sort_messages
+
+from chatlog_cleaner import mask_pii, sort_messages, normalize_time
+import pytest
 
 
 # ---------- mask_pii ----------
@@ -60,3 +62,89 @@ def test_sort_messages_does_not_change_input():
 # boundary: an empty list
 def test_sort_messages_empty_list():
     assert sort_messages([]) == []
+
+
+# ---------- normalize_time ----------
+
+# normal: the example from the docstring
+def test_normalize_time_docstring_example():
+    assert normalize_time("2026.11.9 오후 2:05") == "2026-11-09 14:05"
+    assert normalize_time("2026년 11월 9일 오전 9:30") == "2026-11-09 09:30"
+
+
+# normal: standard date formats
+def test_normalize_time_date_formats():
+    assert normalize_time("2026-11-09 14:05") == "2026-11-09 14:05"
+    assert normalize_time("2026.11.9 14:05") == "2026-11-09 14:05"
+    assert normalize_time("2026년 11월 9일 14:05") == "2026-11-09 14:05"
+    assert normalize_time("11/09/2026 14:05") == "2026-11-09 14:05"
+
+
+# normal: Korean AM/PM
+def test_normalize_time_korean_am_pm():
+    assert normalize_time("2026.11.9 오전 2:05") == "2026-11-09 02:05"
+    assert normalize_time("2026.11.9 오후 2:05") == "2026-11-09 14:05"
+
+
+# normal: English AM/PM before or after the time
+def test_normalize_time_english_am_pm():
+    assert normalize_time("2026-11-09 AM 2:05") == "2026-11-09 02:05"
+    assert normalize_time("2026-11-09 PM 2:05") == "2026-11-09 14:05"
+    assert normalize_time("11/09/2026 2:05 PM") == "2026-11-09 14:05"
+    assert normalize_time("11/09/2026 2:05 AM") == "2026-11-09 02:05"
+
+
+# boundary: 12 AM and 12 PM
+def test_normalize_time_twelve_hour_conversion():
+    assert normalize_time("2026-11-09 오전 12:30") == "2026-11-09 00:30"
+    assert normalize_time("2026-11-09 오후 12:30") == "2026-11-09 12:30"
+    assert normalize_time("2026-11-09 12:30 AM") == "2026-11-09 00:30"
+    assert normalize_time("2026-11-09 12:30 PM") == "2026-11-09 12:30"
+
+
+# boundary: one-digit month, day, and hour
+def test_normalize_time_single_digit_values():
+    assert normalize_time("2026.1.9 9:05") == "2026-01-09 09:05"
+
+
+# boundary: surrounding spaces are ignored
+def test_normalize_time_ignores_surrounding_spaces():
+    assert normalize_time("  2026-11-09 14:05  ") == "2026-11-09 14:05"
+
+
+# error: invalid dates
+def test_normalize_time_invalid_dates():
+    for raw in [
+        "2026.13.40 14:05",
+        "2026-02-30 14:05",
+        "2026년 0월 9일 14:05",
+    ]:
+        with pytest.raises(ValueError):
+            normalize_time(raw)
+
+
+# error: invalid times
+def test_normalize_time_invalid_times():
+    for raw in [
+        "2026-11-09 25:05",
+        "2026-11-09 14:60",
+        "2026-11-09 오후 14:05",
+        "2026-11-09 오전 0:05",
+        "2026-11-09 2:5",
+        "2026-11-09 2:05 PM AM",
+    ]:
+        with pytest.raises(ValueError):
+            normalize_time(raw)
+
+
+# error: unsupported formats
+def test_normalize_time_unsupported_formats():
+    for raw in [
+        "2026-11-09",
+        "2026-11-09 14:05:30",
+        "2026년 11월 9일",
+        "November 9, 2026 14:05",
+        "",
+    ]:
+        with pytest.raises(ValueError):
+            normalize_time(raw)

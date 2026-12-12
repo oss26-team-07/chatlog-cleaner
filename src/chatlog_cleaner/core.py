@@ -1,3 +1,4 @@
+
 """Core functions of chatlog_cleaner.
 
 Input format:
@@ -31,6 +32,7 @@ Out of scope:
 """
 
 import re
+from datetime import datetime
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(
@@ -159,7 +161,74 @@ def normalize_time(raw):
         >>> normalize_time("2026년 11월 9일 오전 9:30")
         '2026-11-09 09:30'
     """
-    raise NotImplementedError
+    raw = raw.strip()
+
+    date_patterns = [
+        (r"(\d{4})-(\d{1,2})-(\d{1,2})", "ymd"),
+        (r"(\d{4})\.(\d{1,2})\.(\d{1,2})", "ymd"),
+        (r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일", "ymd"),
+        (r"(\d{1,2})/(\d{1,2})/(\d{4})", "mdy"),
+    ]
+
+    date_match = None
+    date_format = None
+    time_text = None
+
+    for pattern, fmt in date_patterns:
+        match = re.fullmatch(pattern + r"\s+(.+)", raw)
+
+        if match:
+            date_match = match
+            date_format = fmt
+            time_text = match.group(4)
+            break
+
+    if date_match is None:
+        raise ValueError(f"Unsupported time format: {raw}")
+
+    if date_format == "ymd":
+        year, month, day = map(int, date_match.group(1, 2, 3))
+    else:
+        month, day, year = map(int, date_match.group(1, 2, 3))
+
+    time_pattern = (
+        r"(?:(오전|오후|AM|PM)\s*)?"
+        r"(\d{1,2}):(\d{2})"
+        r"(?:\s*(AM|PM))?"
+    )
+
+    time_match = re.fullmatch(time_pattern, time_text, re.IGNORECASE)
+
+    if time_match is None:
+        raise ValueError(f"Unsupported time format: {raw}")
+
+    before, hour, minute, after = time_match.groups()
+
+    if before and after:
+        raise ValueError(f"Multiple AM/PM indicators: {raw}")
+
+    hour = int(hour)
+    minute = int(minute)
+
+    marker = before or after
+
+    if marker:
+        marker = marker.upper()
+
+        if not 1 <= hour <= 12:
+            raise ValueError(f"Invalid hour with AM/PM: {raw}")
+
+        if marker in ("오전", "AM"):
+            hour = hour % 12
+        else:
+            hour = hour % 12 + 12
+
+    try:
+        result = datetime(year, month, day, hour, minute)
+    except ValueError as exc:
+        raise ValueError(f"Invalid date or time: {raw}") from exc
+
+    return result.strftime("%Y-%m-%d %H:%M")
 
 
 def sort_messages(messages):

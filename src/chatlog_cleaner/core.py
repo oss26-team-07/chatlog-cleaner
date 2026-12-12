@@ -183,6 +183,13 @@ def sort_messages(messages):
     """
     return sorted(messages, key=lambda message: message["time"])
 
+SYSTEM_PATTERNS = (
+    "님이 들어왔습니다",
+    "님이 나갔습니다",
+    "님을 초대했습니다",
+    "님을 내보냈습니다",
+)
+
 
 def remove_system_messages(messages):
     """Remove system messages such as join and leave notices.
@@ -212,7 +219,13 @@ def remove_system_messages(messages):
         >>> remove_system_messages(msgs)
         [{'text': 'hi'}]
     """
-    raise NotImplementedError
+    result = []
+    for message in messages:
+        has_no_speaker = message.get("speaker", "") == ""
+        has_pattern = any(p in message["text"] for p in SYSTEM_PATTERNS)
+        if not (has_no_speaker and has_pattern):
+            result.append(message)
+    return result
 
 
 def mask_pii(text):

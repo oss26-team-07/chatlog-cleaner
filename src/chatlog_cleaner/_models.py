@@ -9,11 +9,15 @@ MODEL_FILE = "Qwen3.5-4B-Q4_K_M.gguf"
 MODEL_REVISION = "e52a809eba94f740f51bdd80a73f189d06ac9347"
 
 
+class ModelUnavailable(RuntimeError):
+    """The optional model or its runtime is not installed."""
+
+
 def _hub():
     try:
         import huggingface_hub
     except ImportError as exc:
-        raise RuntimeError("Install the optional dependencies with: pip install '.[ai]'") from exc
+        raise ModelUnavailable("Install the optional dependencies with: pip install '.[ai]'") from exc
     return huggingface_hub
 
 
@@ -52,7 +56,7 @@ def local_model_path():
             )
         )
     except LocalEntryNotFoundError as exc:
-        raise RuntimeError(
+        raise ModelUnavailable(
             "Model weights are missing. Run chatlog-cleaner-install-ai first."
         ) from exc
 

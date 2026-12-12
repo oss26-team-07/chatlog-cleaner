@@ -114,6 +114,17 @@ def _score(layout, lines):
     # Prefer a stable, complete numeric structure and compact recurring identities.
     groups = len(_DIGITS.findall(layout.shape))
     specificity = len(layout.first) + len(layout.second) + len(layout.prefix) + len(layout.suffix)
+    # A weaker split can leave the same piece of a separator on most names.
+    # Prefer the complete boundary, without assuming which punctuation it uses.
+    confidence = 1.0
+    for edge in (0, -1):
+        endings = Counter()
+        for name, count in names.items():
+            if not name[edge].isalnum():
+                endings[name[edge]] += count
+        if len(names) > 1 and max(endings.values(), default=0) * 2 > hits:
+            confidence = 0.65
+            break
     recurrence = 1 - len(names) / hits
     length = sum(len(name) * count for name, count in names.items()) / hits
     non_digit_fraction = (
@@ -131,24 +142,34 @@ def _score(layout, lines):
     edges = layout.prefix, layout.first, layout.second, layout.suffix
     before, after = edges[speaker_index : speaker_index + 2]
     enclosure = bool(before and after and not before[-1].isspace() and not after[0].isspace())
+    if not (before.strip() or after.strip()):
+        confidence *= (1 + recurrence) / 2
     cohesion = 1 / abs(layout.time_index - speaker_index)
     return (
-        hits
+        hits * confidence * groups ** 0.5
         * (groups + recurrence + specificity**0.5 + cohesion / (1 + length) + enclosure)
         * non_digit_fraction
     )
 
 
-def infer_layout(lines):
+def infer_layout(lines, *, reference=False):
     """Vote once per line, then verify frequent layouts on the whole document."""
     active = [line for line in lines if line.strip()]
+    if reference:
+        # Pool evidence from spacing variants for model guidance only.
+        active = [" ".join(line.split()) for line in active]
     votes = Counter()
     for line in active:
         votes.update(dict.fromkeys(_candidates(line), 1))
     best = None
     best_score = None
     limit = _MAX_CANDIDATES if len(active) > _MAX_CANDIDATES else None
-    for layout, count in votes.most_common(limit):
+    candidates = votes.most_common(limit)
+    # Prefer complete recurring numeric columns over fragments of those columns.
+    compound = any(n >= 2 and len(_DIGITS.findall(c.shape)) > 1 for c, n in candidates)
+    for layout, count in candidates:
+        if compound and len(_DIGITS.findall(layout.shape)) == 1:
+            continue
         if count < 2 and len(active) > 1:
             break
         score = _score(layout, active)
@@ -161,6 +182,8 @@ def infer_layout(lines):
                 best = None
     # Reject a weak winner instead of selecting an inferior split that
     # happens to occur everywhere (for instance, part of a numeric field).
+    if reference:
+        return best
     if best and sum(best.extract(line) is not None for line in active) * 2 > len(active):
         return best
     return None

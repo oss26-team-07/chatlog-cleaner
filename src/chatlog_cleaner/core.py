@@ -150,13 +150,16 @@ def _route_messages(lines, force_ai, review, progress):
     if any(row is None and line.strip() for row, line in zip(direct, lines)):
         from ._ai import parse_ai_messages
 
-        return parse_ai_messages(lines, direct=direct, review=review, progress=progress)
+        return parse_ai_messages(
+            lines, direct=None if force_ai else direct, review=review, progress=progress
+        )
     rows = [row for row in direct if row is not None]
     if review is not None:
         review.update(
             source_line_count=len(lines),
             normalized_count=len(rows),
             ai_line_count=0,
+            fallback_count=0,
             batches=0,
             verified_count=len(rows),
             unconfirmed_count=0,
@@ -178,9 +181,11 @@ def parse_messages(lines, *, mode="default", review=None, progress=None):
     The default and normalized modes share the same routing. Repeated
     separators, numeric structure and speaker recurrence are estimated
     anew for each document. Matching lines bypass the model. Nonblank
-    lines without a matching layout go to the local model, with their
-    neighbours supplied as context. If no layout can be established,
-    every nonblank line needs inference. A structural match cannot
+    lines without a matching layout go to the local model. Neighbouring
+    text can help resolve continuations. If no layout can be established,
+    every nonblank line needs inference. Without an installed runtime or
+    weights, automatic modes keep unresolved nonblank lines verbatim
+    with status, raw and source_lines. A structural match cannot
     guarantee the semantic correctness of a field.
 
     Args:
@@ -192,13 +197,14 @@ def parse_messages(lines, *, mode="default", review=None, progress=None):
 
     Returns:
         list[dict]: Messages containing time, speaker and text. Unconfirmed
-        AI results can also include status, raw text and source lines.
+        rows include status, raw and source_lines. An empty speaker alone
+        does not confirm a notice. is_system marks independently checked notices.
         The extracted time is not converted to a different format.
 
     Raises:
         TypeError: If an input line is not a string.
         ValueError: If the mode is unsupported.
-        RuntimeError, OSError: If required local inference is unavailable.
+        RuntimeError, OSError: If explicit AI is unavailable or inference fails.
 
     Examples:
         >>> lines = ["[10:00] A: hello", "[10:01] B: bye", "[10:02] A: ok"]
@@ -278,13 +284,29 @@ def sort_messages(messages):
     return sorted(messages, key=lambda message: message["time"])
 
 
+SYSTEM_PATTERNS = (
+    "님이 들어왔습니다",
+    "님이 나갔습니다",
+    "님을 초대했습니다",
+    "님을 내보냈습니다",
+)
+
+
+def _notice_candidate(message):
+    return message.get("speaker", "") == "" and any(
+        pattern in message["text"] for pattern in SYSTEM_PATTERNS
+    )
+
+
 def remove_system_messages(messages):
     """Remove system messages such as join and leave notices.
 
-    A message is removed only when both are true:
+    A message is removed only when all conditions hold:
 
     - Its ``speaker`` is ``''`` or it has no ``speaker`` key.
-      ``parse_messages`` gives ``''`` to lines with no speaker.
+    - Unconfirmed rows require independent confirmation (is_system=True).
+      Explicit is_system=False always protects a row. Legacy rows without
+      either field retain the original filtering behavior.
     - Its ``text`` contains one of the known system patterns:
       ``님이 들어왔습니다``, ``님이 나갔습니다``, ``님을 초대했습니다``,
       ``님을 내보냈습니다``.
@@ -306,7 +328,12 @@ def remove_system_messages(messages):
         >>> remove_system_messages(msgs)
         [{'text': 'hi'}]
     """
-    raise NotImplementedError
+    result = []
+    for message in messages:
+        eligible = message.get("is_system", not message.get("status"))
+        if eligible is not True or not _notice_candidate(message):
+            result.append(message)
+    return result
 
 
 def mask_pii(text):

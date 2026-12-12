@@ -1,9 +1,9 @@
 """Core functions of chatlog_cleaner.
 
 Input format:
-    One message per line, written as ``[time] speaker: content``,
-    for example ``[2026-11-09 14:05] 민수: 안녕``. This is the format
-    of this project. AI mode can parse other chat layouts.
+    The parser learns recurring field boundaries from the input document.
+    The project's writer uses one message per line, for example
+    ``[2026-11-09 14:05] 민수: 안녕``.
 
 Processing order:
     1. ``load_chat``: read the file into lines.
@@ -29,6 +29,8 @@ Out of scope:
 """
 
 import re
+
+from ._layout import infer_layout
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(
@@ -86,7 +88,7 @@ _KOREAN_DATE = re.compile(r"\d{4}년\s+\d{1,2}월\s+\d{1,2}일(?:\s+[월화수�
 _LINE_END = re.compile(r"\r\n|\r|\n")
 
 
-def _strict_header(line):  # 默认模式用它拆消息头
+def _strict_header(line):  # 旧版项目格式的消息头
     if not line.startswith("["):
         return None
     stamp, close, rest = line[1:].partition("]")
@@ -127,7 +129,7 @@ class _MessageBuffer:  # 暂存正在拼的消息
         self.parts = [body]
 
 
-def _parse_strict(lines):  # 默认模式的主循环
+def _parse_strict(lines):  # 旧版项目格式的主循环
     buffer = _MessageBuffer()
     for line in lines:
         if not line.strip() or _KOREAN_DATE.fullmatch(line.strip(" -\t")):
@@ -141,22 +143,10 @@ def _parse_strict(lines):  # 默认模式的主循环
     return buffer.messages
 
 
-def _normalized_message(line):
-    """Accept only a lossless round trip through the project's own writer format."""
-    fields = _strict_header(line)
-    if fields is None:
-        return None
-    stamp, speaker, body = fields
-    if not all(value.strip() for value in fields):
-        return None
-    if line != f"[{stamp}] {speaker}: {body}":
-        return None
-    return {"time": stamp, "speaker": speaker, "text": body}
-
-
 def _route_messages(lines, force_ai, review, progress):
-    """Keep canonical messages local and delegate only unresolved spans."""
-    direct = [None if force_ai or not line.strip() else _normalized_message(line) for line in lines]
+    """Fit one layout per input. Adjacent matches are context, not AI targets."""
+    layout = None if force_ai else infer_layout(lines)
+    direct = [layout.extract(line) if layout and line.strip() else None for line in lines]
     if any(row is None and line.strip() for row, line in zip(direct, lines)):
         from ._ai import parse_ai_messages
 
@@ -183,52 +173,27 @@ def _route_messages(lines, force_ai, review, progress):
 
 
 def parse_messages(lines, *, mode="default", review=None, progress=None):
-    """Split each line into time, speaker, and content.
+    """Infer the document's layout and extract messages in source order.
 
-    By default, complete one-line project records pass through directly.
-    Other nonblank spans use local AI with adjacent read-only context.
-    Structural conformity cannot establish that the content is correct.
-    Use mode="ai" to review the entire input, including canonical records.
-
-    The explicit model-free baseline (mode="normalized") retains the
-    original project rules below. It may skip unrecognized input:
-
-    1. Empty lines and date lines such as ``2026년 11월 9일 일요일`` or
-       ``--------------- 2026년 11월 9일 일요일 ---------------`` are
-       skipped. The date in a date line is not used. An empty line
-       inside a message with several lines is also skipped.
-    2. ``[time] speaker: content`` starts a new message. The line is
-       split at the first ``": "`` after ``]``, so the content may
-       contain ``": "`` but the speaker name may not.
-    3. ``[time] content`` with no ``"speaker: "`` is a system message,
-       such as ``[2026-11-09 14:06] 지은님이 들어왔습니다.``. It starts a
-       new message whose ``speaker`` is ``''``. It must not be joined
-       to the previous message, or ``remove_system_messages`` cannot
-       remove it.
-    4. Any other line is the next line of a message with several
-       lines. It is added to the ``text`` of the previous message.
-       Such a line before the first message is skipped.
-
-    ``[time]`` means any text in square brackets at the start of the
-    line. The text inside is not checked here. So a line of a message
-    with several lines that starts with ``[``, such as ``[참고] 내일``,
-    is read as a new message by rule 2 or 3.
-
-    The ``time`` is kept as written. ``normalize_time`` converts it.
-    Spaces at the start and end of ``speaker`` and ``text`` are removed.
+    The default and normalized modes share the same routing. Repeated
+    separators, numeric structure and speaker recurrence are estimated
+    anew for each document. Matching lines bypass the model. Nonblank
+    lines without a matching layout go to the local model, with their
+    neighbours supplied as context. If no layout can be established,
+    every nonblank line needs inference. A structural match cannot
+    guarantee the semantic correctness of a field.
 
     Args:
-        lines (str | Iterable[str]): Chat text or lines from ``load_chat``.
-        mode (str): "default" routes automatically, "normalized" uses only
-            the project parser, and "ai" forces local Qwen3.5-4B.
-        review (dict | None): Optional dictionary populated with AI diagnostics.
-        progress: Optional AI callback receiving completed and total physical lines.
+        lines (str | Iterable[str]): Chat text or lines from load_chat.
+        mode (str): "default" or "normalized" for document inference,
+            "ai" for explicit full-document model review.
+        review (dict | None): Optional routing counts and source references.
+        progress: Optional callback receiving completed and total physical lines.
 
     Returns:
-        list[dict]: One dict per message with keys ``time``,
-        ``speaker`` and ``text``, in the order of the input. Lines of
-        one message are joined with ``\\n``. AI mode can attach a status
-        and source references when a message cannot be fully confirmed.
+        list[dict]: Messages containing time, speaker and text. Unconfirmed
+        AI results can also include status, raw text and source lines.
+        The extracted time is not converted to a different format.
 
     Raises:
         TypeError: If an input line is not a string.
@@ -236,16 +201,14 @@ def parse_messages(lines, *, mode="default", review=None, progress=None):
         RuntimeError, OSError: If required local inference is unavailable.
 
     Examples:
-        >>> parse_messages(["[2026-11-09 14:05] 민수: 안녕"])
-        [{'time': '2026-11-09 14:05', 'speaker': '민수', 'text': '안녕'}]
-        >>> parse_messages(["[2026-11-09 14:05] 민수: 안녕", "반가워"], mode="normalized")
-        [{'time': '2026-11-09 14:05', 'speaker': '민수', 'text': '안녕\\n반가워'}]
-        >>> parse_messages(["[2026-11-09 14:06] 지은님이 들어왔습니다."], mode="normalized")
-        [{'time': '2026-11-09 14:06', 'speaker': '', 'text': '지은님이 들어왔습니다.'}]
+        >>> lines = ["[10:00] A: hello", "[10:01] B: bye", "[10:02] A: ok"]
+        >>> rows = parse_messages(lines, mode="normalized")
+        >>> rows[0]
+        {'time': '10:00', 'speaker': 'A', 'text': 'hello'}
+        >>> [row["speaker"] for row in rows]
+        ['A', 'B', 'A']
     """
-    if mode == "normalized":
-        return _parse_strict(_physical_lines(lines))
-    if mode not in ("default", "ai"):
+    if mode not in ("default", "normalized", "ai"):
         raise ValueError(f"unsupported parsing mode: {mode!r}")
     return _route_messages(list(_physical_lines(lines)), mode == "ai", review, progress)
 

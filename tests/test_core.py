@@ -1,8 +1,10 @@
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
-from chatlog_cleaner import load_chat, mask_pii, parse_messages, sort_messages
+from chatlog_cleaner import _ai, load_chat, mask_pii, parse_messages, sort_messages
+from chatlog_cleaner.core import _parse_strict, _physical_lines
 
 # ---------- mask_pii ----------
 
@@ -163,20 +165,27 @@ def msg(time, speaker, text):
     return {"time": time, "speaker": speaker, "text": text}
 
 
-# normal: the examples from the docstring
-def test_parse_messages_docstring_examples():
+def legacy_project_parser(lines):
+    """Exercise the original file contract separately from document inference."""
+    return _parse_strict(_physical_lines(lines))
+
+
+def test_parse_messages_single_message():
     assert parse_messages([f"[{T}] 민수: 안녕"]) == [msg(T, "민수", "안녕")]
-    assert parse_messages([f"[{T}] 민수: 안녕", "반가워"], mode="normalized") == [
+
+
+def test_legacy_docstring_examples():
+    assert legacy_project_parser([f"[{T}] 민수: 안녕", "반가워"]) == [
         msg(T, "민수", "안녕\n반가워")
     ]
-    assert parse_messages(["[2026-11-09 14:06] 지은님이 들어왔습니다."], mode="normalized") == [
+    assert legacy_project_parser(["[2026-11-09 14:06] 지은님이 들어왔습니다."]) == [
         msg("2026-11-09 14:06", "", "지은님이 들어왔습니다.")
     ]
 
 
 # normal: the whole example file
-def test_parse_messages_example_file():
-    assert parse_messages(load_chat(EXAMPLE_CHAT), mode="normalized") == [
+def test_legacy_parse_messages_example_file():
+    assert legacy_project_parser(load_chat(EXAMPLE_CHAT)) == [
         msg("2026-11-09 14:05", "민수", "안녕하세요"),
         msg("2026-11-09 14:06", "", "지은님이 들어왔습니다."),
         msg("2026.11.9 오후 2:07", "지은", "Hi, nice to meet you!"),
@@ -198,34 +207,35 @@ def test_parse_messages_colons_in_content_and_time():
     ]
 
 
-def test_strict_skips_empty_and_leading_lines():
+def test_legacy_strict_skips_empty_and_leading_lines():
     space = chr(0x3000)
     lines = ["대화 내용 저장", "", f"[{T}] 민수: 안녕", "   ", space, "반가워", ""]
-    assert parse_messages(lines, mode="normalized") == [msg(T, "민수", "안녕\n반가워")]
+    assert legacy_project_parser(lines) == [msg(T, "민수", "안녕\n반가워")]
 
 
 # boundary: the indent of a next line is kept, both ends are stripped
-def test_parse_messages_keeps_inner_spaces():
-    assert parse_messages([f"[{T}]   민수  :   안녕  ", "    들여쓰기  "], mode="normalized") == [
+def test_legacy_parse_messages_keeps_inner_spaces():
+    assert legacy_project_parser([f"[{T}]   민수  :   안녕  ", "    들여쓰기  "]) == [
         msg(T, "민수", "안녕  \n    들여쓰기")
     ]
 
 
 # boundary: one string with line breaks, lines from readlines(), a generator
-def test_parse_messages_other_inputs():
+def test_legacy_parse_messages_other_inputs():
     want = [msg(T, "민수", "안녕\n반가워")]
-    assert parse_messages(f"[{T}] 민수: 안녕\r\n반가워\r\n", mode="normalized") == want
-    assert parse_messages([f"[{T}] 민수: 안녕\n", "반가워\n"], mode="normalized") == want
-    assert parse_messages((x for x in [f"[{T}] 민수: 안녕", "반가워"]), mode="normalized") == want
+    assert legacy_project_parser(f"[{T}] 민수: 안녕\r\n반가워\r\n") == want
+    assert legacy_project_parser([f"[{T}] 민수: 안녕\n", "반가워\n"]) == want
+    assert legacy_project_parser((x for x in [f"[{T}] 민수: 안녕", "반가워"])) == want
 
 
 # boundary: empty input and the input list is not changed
 def test_parse_messages_empty_and_input_unchanged():
     assert parse_messages([]) == []
     assert parse_messages("") == []
-    lines = [f"[{T}] 민수: 안녕", "반가워"]
+    lines = [f"[{T}] 민수: 안녕", f"[{T}] 지은: 반가워"]
+    before = lines.copy()
     parse_messages(lines, mode="normalized")
-    assert lines == [f"[{T}] 민수: 안녕", "반가워"]
+    assert lines == before
 
 
 # error: an item that is not a string
@@ -236,49 +246,128 @@ def test_parse_messages_rejects_non_str(bad):
 
 
 @pytest.mark.parametrize("line", ["Monkeys 2026-11-09", "Novice 9, 2026", "ſep 9, 2026"])
-def test_date_like_prose_remains_in_message(line):
+def test_legacy_date_like_prose_remains_in_message(line):
     lines = [f"[{T}] Alice: Hello", line, "[15:00] Bob: next"]
-    assert parse_messages(lines, mode="normalized") == [
+    assert legacy_project_parser(lines) == [
         msg(T, "Alice", f"Hello\n{line}"),
         msg("15:00", "Bob", "next"),
     ]
 
 
-def test_digit_ending_nickname_followed_by_numeric_body():
+def test_legacy_digit_ending_nickname_followed_by_numeric_body():
     raw = f"[{T}] User42:123"
-    assert parse_messages([raw], mode="normalized") == [msg(T, "", "User42:123")]
+    assert legacy_project_parser([raw]) == [msg(T, "", "User42:123")]
 
 
-def test_normalized_bracketed_eta_starts_a_message():
+def test_legacy_normalized_bracketed_eta_starts_a_message():
     raw = "[ETA 3:00] confirmed  "
     report = f"[{T}] Alice: Status\r\n\r\n{raw}\n"
-    assert parse_messages(report, mode="normalized") == [
+    assert legacy_project_parser(report) == [
         msg(T, "Alice", "Status"),
         msg("ETA 3:00", "", "confirmed"),
     ]
 
 
-def test_normalized_keeps_bracket_field_raw_and_ignores_date_context():
+def test_legacy_normalized_keeps_bracket_field_raw_and_ignores_date_context():
     lines = [
         "--------------- 2026년 11월 9일 일요일 ---------------",
         "[  14:05  ] Alice: Hi",
         "[참고] 내일",
     ]
-    assert parse_messages(lines, mode="normalized") == [
+    assert legacy_project_parser(lines) == [
         msg("  14:05  ", "Alice", "Hi"),
         msg("참고", "", "내일"),
     ]
 
 
-def test_date_prefix_with_many_spaces_remains_continuation():
+def test_legacy_date_prefix_with_many_spaces_remains_continuation():
     prose = "2026-11-09" + " " * 20_000 + "x"
-    assert parse_messages([f"[{T}] Alice: Hi", prose], mode="normalized") == [
-        msg(T, "Alice", f"Hi\n{prose}")
-    ]
+    assert legacy_project_parser([f"[{T}] Alice: Hi", prose]) == [msg(T, "Alice", f"Hi\n{prose}")]
 
 
-def test_many_continuations():
+def test_legacy_many_continuations():
     parts = ["續行" * 32] * 16_000
-    assert parse_messages([f"[{T}] Alice: Hi", *parts], mode="normalized") == [
+    assert legacy_project_parser([f"[{T}] Alice: Hi", *parts]) == [
         msg(T, "Alice", "\n".join(["Hi", *parts])),
     ]
+
+
+@pytest.mark.parametrize("mode", ["default", "normalized"])
+@pytest.mark.parametrize(
+    "order", [(0, 1, 2), (1, 0, 2), (2, 1, 0), (0, 2, 1), (2, 0, 1), (1, 2, 0)]
+)
+def test_document_columns_are_learned_without_model(monkeypatch, mode, order):
+    monkeypatch.setattr(_ai, "llama_executable", lambda: pytest.fail("Unexpected AI call"))
+    expected = [
+        msg("22~03", "Mi-na", "A: hello again  "),
+        msg("22~04", "Jo", "not the same"),
+        msg("22~05", "Mi-na", "including § a separator"),
+        msg("22~06", "Jo", "a final reply"),
+    ]
+    lines = [" § ".join(list(r.values())[i] for i in order) for r in expected]
+    stats = {}
+    assert parse_messages(iter(lines), mode=mode, review=stats) == expected
+    assert stats["ai_line_count"] == 0
+    assert stats["normalized_count"] == len(lines)
+
+
+def test_repeated_boundaries_keep_mentions_and_whitespace():
+    lines = [
+        "[07:11] <바다> Sky: welcome  ",
+        "[07:12] <Sky> 바다: hi",
+        "[07:13] <바다> see https://example.org/a:b",
+        "[07:14] <Sky> <someone> hello",
+    ]
+    assert parse_messages("\r\n".join(lines), mode="normalized") == [
+        msg("07:11", "바다", "Sky: welcome  "),
+        msg("07:12", "Sky", "바다: hi"),
+        msg("07:13", "바다", "see https://example.org/a:b"),
+        msg("07:14", "Sky", "<someone> hello"),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["normalized", "default"])
+def test_only_exceptions_are_model_targets(monkeypatch, mode):
+    seen = []
+
+    def batch(url, source, context):
+        seen.append(source)
+        return [(0, len(source), None, "uncertain")]
+
+    monkeypatch.setattr(_ai, "llama_executable", lambda: None)
+    monkeypatch.setattr(_ai, "local_model_path", lambda: None)
+    monkeypatch.setattr(_ai, "qwen_server", lambda *_: nullcontext("local"))
+    monkeypatch.setattr(_ai, "parse_batch", batch)
+    lines = [
+        "broken",
+        "[10:20] <Alice> Bob: hello",
+        "[10:21] <Bob> yes",
+        "[10:2] <Alice> unfinished",
+        "[10:23] <Alice> okay",
+        "[10:24] <Bob> great",
+        "[10:25] Alice> Bob: hi",
+    ]
+    review = {}
+    actual = parse_messages(lines, mode=mode, review=review)
+    assert seen == [lines[i] for i in (0, 3, 6)]
+    assert review["ai_line_count"] == 3
+    assert review["normalized_count"] == 4
+    assert actual[1] == msg("10:20", "Alice", "Bob: hello")
+    assert [m["source_lines"] for m in actual if "status" in m] == [[1], [4], [7]]
+
+
+def test_repeated_reply_does_not_become_identity():
+    lines = ["00.01 ⟮Li⟯ ok", "00.02 ⟮Alex⟯ ok", "00.03 ⟮Bo⟯ ok"]
+    assert [m["speaker"] for m in parse_messages(lines)] == ["Li", "Alex", "Bo"]
+
+
+def test_no_numeric_evidence_preserves_whole_document_for_inference(monkeypatch):
+    lines = ["첫 문장", "Who said this?", "마지막 문장"]
+
+    def capture(source, *, direct, review, progress):
+        assert source == lines
+        assert direct == [None] * len(lines)
+        return [{"text": x, "time": "", "speaker": ""} for x in source]
+
+    monkeypatch.setattr(_ai, "parse_ai_messages", capture)
+    assert [row["text"] for row in parse_messages(lines)] == lines

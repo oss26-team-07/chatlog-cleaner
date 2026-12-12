@@ -68,11 +68,37 @@ print(cleaned_message)
 
 ## 4. Dependencies
 
-현재 `pyproject.toml`의 프로젝트 의존성은 없습니다.
-
 - Python: 3.10 이상
-- Runtime dependencies: 없음
+- 기본 실행 의존성: 없음
+- 선택 AI 의존성: `huggingface-hub` 및 Qwen3.5를 지원하는 로컬 `llama.cpp`
 - Build backend: Hatchling
+
+### Optional AI mode (from a source checkout)
+
+일반 설치는 모델을 받지 않습니다. AI를 사용할 때만 선택 의존성을 설치한 후 모델 다운로드 명령을 실행합니다. 모델 한 개를 Hugging Face 캐시에 저장하며 약 2.71 GB가 필요합니다.
+
+```bash
+python -m pip install '.[ai]'
+chatlog-cleaner-install-ai
+```
+
+모델을 별도 폴더에 저장하려면 `chatlog-cleaner-install-ai --model-dir <directory>`를 사용하고 `CHATLOG_CLEANER_MODEL`에 출력된 파일 경로를 지정합니다. 이미 GGUF 파일이 있다면 같은 환경 변수로 지정할 수 있습니다. `llama` 또는 `llama-server`를 `PATH`에 추가하거나 `CHATLOG_CLEANER_LLAMA`에 실행 파일 경로를 지정합니다.
+
+```python
+from chatlog_cleaner import load_chat, parse_messages
+
+lines = load_chat("examples/chat.txt")
+review = {}
+messages = parse_messages(lines, review=review)
+```
+
+기본 호출과 `mode="normalized"`는 문서 전체에서 반복되는 구분자와 숫자 구조, 화자의 반복 빈도를 비교해 필드 경계를 추정합니다. 원문을 표준 형식으로 바꿔서 입력할 필요가 없습니다. 일치하는 행은 로컬 코드가 직접 처리합니다. 일치하지 않는 행은 로컬 Qwen에 전달해 시간, 발신자, 본문을 직접 추출합니다. 문서에서 반복되는 구조와 원문을 대조하고, 이어지는 문장인지 불분명할 때는 앞뒤 내용을 다시 확인합니다. 공통 구조가 불확실하면 전체 입력에 모델이 필요할 수 있습니다. 추론 중 모델 다운로드는 하지 않습니다.
+
+- 이전 버전과 달리 `mode="normalized"`도 예외 구간에 모델을 사용할 수 있습니다. 여러 형식이 섞이거나 시간과 화자를 구별할 단서가 부족하면 잘못 나눌 수 있습니다.
+- 기본 호출과 `mode="normalized"`에서 로컬 모델이나 실행 도구가 없으면 해석하지 못한 줄만 원문과 줄 번호로 보존합니다. `review["fallback_count"]`에 해당 줄 수가 기록됩니다.
+- `mode="ai"`는 전체 입력을 모델로 검토하므로 모델이 없으면 오류를 냅니다. 실행 중 발생하는 추론 오류는 모든 모드에서 호출자에게 전달합니다.
+- `speaker`가 비어 있어도 발신자를 확인하지 못한 메시지일 수 있습니다. `status="无法确认"`인 행은 기본적으로 보존합니다. 기존 시스템 알림 후보 중 같은 원문에 대한 두 가지 독립적인 질문에서 모두 알림으로 판단한 경우에만 `is_system=True`로 표시해 필터링합니다. 두 판단 모두 같은 모델을 사용하므로 오판 가능성이 있습니다.
+- 결과는 `time`, `speaker`, `text`를 포함합니다. 불확실한 구간은 원문과 줄 번호를 보존합니다. `review`에는 직접 처리한 메시지 수, AI 처리 줄 수, 메시지별 출처와 검토 내역이 기록됩니다. 검토 통과 수는 실제 정확도를 뜻하지 않습니다.
 
 ## 5. Tests
 

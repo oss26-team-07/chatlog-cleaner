@@ -1,11 +1,9 @@
 """Core functions of chatlog_cleaner.
 
 Input format:
-    One message per line, written as ``[time] speaker: content``,
-    for example ``[2026-11-09 14:05] 민수: 안녕``. This is the format
-    of this project. The export formats of KakaoTalk are not supported
-    yet: the PC version writes ``[민수] [오후 2:05] 안녕`` and the mobile
-    version writes ``2026년 11월 9일 오후 2:05, 민수 : 안녕``.
+    The parser learns recurring field boundaries from the input document.
+    The project's writer uses one message per line, for example
+    ``[2026-11-09 14:05] 민수: 안녕``.
 
 Processing order:
     1. ``load_chat``: read the file into lines.
@@ -32,6 +30,8 @@ Out of scope:
 
 import re
 
+from ._layout import infer_layout
+
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(
     r"(?<!\d)(?:\+82[-.\s]?0?|0)(?:1[016789]|2|[3-6][1-5]|70)"
@@ -39,7 +39,7 @@ _PHONE_RE = re.compile(
 )
 
 
-def load_chat(path):
+def load_chat(path):  # 读取
     """Read a chat log file and return its lines.
 
     The file is read as UTF-8 first. A byte order mark (BOM) at the
@@ -52,7 +52,8 @@ def load_chat(path):
 
     Returns:
         list[str]: One string per line, without trailing newlines.
-        Both ``\\n`` and ``\\r\\n`` line endings are handled. An empty
+        ``\\n``, ``\\r\\n`` and ``\\r`` line endings are handled. Other
+        characters, such as ``\\u2028``, stay inside the line. An empty
         file gives an empty list. The original file is not modified.
 
     Raises:
@@ -68,55 +69,154 @@ def load_chat(path):
         >>> load_chat("examples/chat.txt")[0]
         '[2026-11-09 14:05] 민수: 안녕하세요'
     """
-    raise NotImplementedError
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp949")
+    # str.splitlines() would also break lines at characters such as
+    # \u2028 or \x0c, which can appear inside a message. Only \r\n,
+    # \n and \r end a line here.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
 
 
-def parse_messages(lines):
-    """Split each line into time, speaker, and content.
+_KOREAN_DATE = re.compile(r"\d{4}년\s+\d{1,2}월\s+\d{1,2}일(?:\s+[월화수목금토일]요일)?")
+_LINE_END = re.compile(r"\r\n|\r|\n")
 
-    Each line is handled by the first rule that matches:
 
-    1. Empty lines and date lines such as ``2026년 11월 9일 일요일`` or
-       ``--------------- 2026년 11월 9일 일요일 ---------------`` are
-       skipped. The date in a date line is not used. An empty line
-       inside a message with several lines is also skipped.
-    2. ``[time] speaker: content`` starts a new message. The line is
-       split at the first ``": "`` after ``]``, so the content may
-       contain ``": "`` but the speaker name may not.
-    3. ``[time] content`` with no ``"speaker: "`` is a system message,
-       such as ``[2026-11-09 14:06] 지은님이 들어왔습니다.``. It starts a
-       new message whose ``speaker`` is ``''``. It must not be joined
-       to the previous message, or ``remove_system_messages`` cannot
-       remove it.
-    4. Any other line is the next line of a message with several
-       lines. It is added to the ``text`` of the previous message.
-       Such a line before the first message is skipped.
+def _strict_header(line):  # 旧版项目格式的消息头
+    if not line.startswith("["):
+        return None
+    stamp, close, rest = line[1:].partition("]")
+    if not close:
+        return None
+    speaker, separator, body = rest.partition(": ")
+    return (stamp, speaker.strip(), body) if separator else (stamp, "", rest)
 
-    ``[time]`` means any text in square brackets at the start of the
-    line. The text inside is not checked here. So a line of a message
-    with several lines that starts with ``[``, such as ``[참고] 내일``,
-    is read as a new message by rule 2 or 3.
 
-    The ``time`` is kept as written. ``normalize_time`` converts it.
-    Spaces at the start and end of ``speaker`` and ``text`` are removed.
+def _physical_lines(lines):  # 统一输入
+    for item in (lines,) if isinstance(lines, str) else lines:
+        if not isinstance(item, str):
+            raise TypeError(f"each line must be str, not {type(item).__name__}")
+        parts = _LINE_END.split(item)
+        if len(parts) > 1 and parts[-1] == "":
+            parts.pop()
+        yield from parts
+
+
+class _MessageBuffer:  # 暂存正在拼的消息
+    """Track whether continuations have a current message to attach to."""
+
+    def __init__(self):
+        self.messages = []
+        self.current = None
+        self.parts = []
+
+    def flush(self):
+        if self.current is not None:
+            self.current["text"] = "\n".join(self.parts).strip()
+            self.messages.append(self.current)
+        self.current = None
+        self.parts = []
+
+    def start(self, stamp, speaker, body):
+        self.flush()
+        self.current = {"time": stamp, "speaker": speaker}
+        self.parts = [body]
+
+
+def _parse_strict(lines):  # 旧版项目格式的主循环
+    buffer = _MessageBuffer()
+    for line in lines:
+        if not line.strip() or _KOREAN_DATE.fullmatch(line.strip(" -\t")):
+            continue
+        fields = _strict_header(line)
+        if fields is not None:
+            buffer.start(*fields)
+        elif buffer.current is not None:
+            buffer.parts.append(line)
+    buffer.flush()
+    return buffer.messages
+
+
+def _route_messages(lines, force_ai, review, progress):
+    """Fit one layout per input. Adjacent matches are context, not AI targets."""
+    layout = None if force_ai else infer_layout(lines)
+    direct = [layout.extract(line) if layout and line.strip() else None for line in lines]
+    if any(row is None and line.strip() for row, line in zip(direct, lines)):
+        from ._ai import parse_ai_messages
+
+        return parse_ai_messages(
+            lines, direct=None if force_ai else direct, review=review, progress=progress
+        )
+    rows = [row for row in direct if row is not None]
+    if review is not None:
+        review.update(
+            source_line_count=len(lines),
+            normalized_count=len(rows),
+            ai_line_count=0,
+            fallback_count=0,
+            batches=0,
+            verified_count=len(rows),
+            unconfirmed_count=0,
+            issues=[],
+            sources=[
+                {"route": "normalized", "lines": [i]}
+                for i, row in enumerate(direct, 1)
+                if row is not None
+            ],
+        )
+    if progress is not None:
+        progress(len(lines), len(lines))
+    return rows
+
+
+def parse_messages(lines, *, mode="default", review=None, progress=None):
+    """Infer the document's layout and extract messages in source order.
+
+    The default and normalized modes share the same routing. Repeated
+    separators, numeric structure and speaker recurrence are estimated
+    anew for each document. Matching lines bypass the model. Nonblank
+    lines without a matching layout go to the local model. Neighbouring
+    text can help resolve continuations. If no layout can be established,
+    every nonblank line needs inference. Without an installed runtime or
+    weights, automatic modes keep unresolved nonblank lines verbatim
+    with status, raw and source_lines. A structural match cannot
+    guarantee the semantic correctness of a field.
 
     Args:
-        lines (list[str]): Lines from ``load_chat``.
+        lines (str | Iterable[str]): Chat text or lines from load_chat.
+        mode (str): "default" or "normalized" for document inference,
+            "ai" for explicit full-document model review.
+        review (dict | None): Optional routing counts and source references.
+        progress: Optional callback receiving completed and total physical lines.
 
     Returns:
-        list[dict]: One dict per message with keys ``time``,
-        ``speaker`` and ``text``, in the order of the input. Lines of
-        one message are joined with ``\\n``.
+        list[dict]: Messages containing time, speaker and text. Unconfirmed
+        rows include status, raw and source_lines. An empty speaker alone
+        does not confirm a notice. is_system marks independently checked notices.
+        The extracted time is not converted to a different format.
+
+    Raises:
+        TypeError: If an input line is not a string.
+        ValueError: If the mode is unsupported.
+        RuntimeError, OSError: If explicit AI is unavailable or inference fails.
 
     Examples:
-        >>> parse_messages(["[2026-11-09 14:05] 민수: 안녕"])
-        [{'time': '2026-11-09 14:05', 'speaker': '민수', 'text': '안녕'}]
-        >>> parse_messages(["[2026-11-09 14:05] 민수: 안녕", "반가워"])
-        [{'time': '2026-11-09 14:05', 'speaker': '민수', 'text': '안녕\\n반가워'}]
-        >>> parse_messages(["[2026-11-09 14:06] 지은님이 들어왔습니다."])
-        [{'time': '2026-11-09 14:06', 'speaker': '', 'text': '지은님이 들어왔습니다.'}]
+        >>> lines = ["[10:00] A: hello", "[10:01] B: bye", "[10:02] A: ok"]
+        >>> rows = parse_messages(lines, mode="normalized")
+        >>> rows[0]
+        {'time': '10:00', 'speaker': 'A', 'text': 'hello'}
+        >>> [row["speaker"] for row in rows]
+        ['A', 'B', 'A']
     """
-    raise NotImplementedError
+    if mode not in ("default", "normalized", "ai"):
+        raise ValueError(f"unsupported parsing mode: {mode!r}")
+    return _route_messages(list(_physical_lines(lines)), mode == "ai", review, progress)
 
 
 def normalize_time(raw):
@@ -191,13 +291,29 @@ SYSTEM_PATTERNS = (
 )
 
 
+SYSTEM_PATTERNS = (
+    "님이 들어왔습니다",
+    "님이 나갔습니다",
+    "님을 초대했습니다",
+    "님을 내보냈습니다",
+)
+
+
+def _notice_candidate(message):
+    return message.get("speaker", "") == "" and any(
+        pattern in message["text"] for pattern in SYSTEM_PATTERNS
+    )
+
+
 def remove_system_messages(messages):
     """Remove system messages such as join and leave notices.
 
-    A message is removed only when both are true:
+    A message is removed only when all conditions hold:
 
     - Its ``speaker`` is ``''`` or it has no ``speaker`` key.
-      ``parse_messages`` gives ``''`` to lines with no speaker.
+    - Unconfirmed rows require independent confirmation (is_system=True).
+      Explicit is_system=False always protects a row. Legacy rows without
+      either field retain the original filtering behavior.
     - Its ``text`` contains one of the known system patterns:
       ``님이 들어왔습니다``, ``님이 나갔습니다``, ``님을 초대했습니다``,
       ``님을 내보냈습니다``.
@@ -221,9 +337,8 @@ def remove_system_messages(messages):
     """
     result = []
     for message in messages:
-        has_no_speaker = message.get("speaker", "") == ""
-        has_pattern = any(p in message["text"] for p in SYSTEM_PATTERNS)
-        if not (has_no_speaker and has_pattern):
+        eligible = message.get("is_system", not message.get("status"))
+        if eligible is not True or not _notice_candidate(message):
             result.append(message)
     return result
 

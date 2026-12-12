@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from chatlog_cleaner import _ai, load_chat, mask_pii, parse_messages, remove_system_messages, sort_messages
+from chatlog_cleaner import _ai, load_chat, mask_pii, normalize_time, parse_messages, remove_system_messages, sort_messages
 from chatlog_cleaner.core import _parse_strict, _physical_lines
 
 # ---------- mask_pii ----------
@@ -414,3 +414,152 @@ def test_no_numeric_evidence_preserves_whole_document_for_inference(monkeypatch)
 
     monkeypatch.setattr(_ai, "parse_ai_messages", capture)
     assert [row["text"] for row in parse_messages(lines)] == lines
+
+# ---------- normalize_time ----------
+
+# normal: the examples from the docstring
+def test_normalize_time_docstring_examples():
+    assert normalize_time("2026.11.9 오후 2:05") == "2026-11-09 14:05"
+    assert normalize_time("2026년 11월 9일 오전 9:30") == "2026-11-09 09:30"
+
+
+# normal: every supported date format with a 24-hour time
+@pytest.mark.parametrize("raw", [
+    "2026-11-09 14:05",
+    "2026.11.9 14:05",
+    "2026년 11월 9일 14:05",
+    "11/09/2026 14:05",
+])
+def test_normalize_time_date_formats(raw):
+    assert normalize_time(raw) == "2026-11-09 14:05"
+
+
+# normal: 오전/오후 and AM/PM work in every date format
+@pytest.mark.parametrize("date", ["2026-11-09", "2026.11.9", "2026년 11월 9일", "11/09/2026"])
+@pytest.mark.parametrize("raw_time, expected", [
+    ("오후 2:05", "14:05"),
+    ("PM 2:05", "14:05"),
+    ("2:05 PM", "14:05"),
+    ("오전 9:30", "09:30"),
+    ("AM 9:30", "09:30"),
+    ("9:30 AM", "09:30"),
+])
+def test_normalize_time_am_pm_in_every_format(date, raw_time, expected):
+    assert normalize_time(f"{date} {raw_time}") == f"2026-11-09 {expected}"
+
+
+# normal: month, day and hour with one digit are padded to two digits
+@pytest.mark.parametrize("raw", [
+    "2026-1-5 9:07",
+    "2026.1.5 9:07",
+    "2026년 1월 5일 9:07",
+    "1/5/2026 9:07",
+])
+def test_normalize_time_pads_single_digits(raw):
+    assert normalize_time(raw) == "2026-01-05 09:07"
+
+
+# normal: spaces at the start and end are ignored
+def test_normalize_time_ignores_outer_spaces():
+    assert normalize_time("  2026.11.9 오후 2:05  ") == "2026-11-09 14:05"
+    assert normalize_time("\t2026-11-09 14:05\n") == "2026-11-09 14:05"
+
+
+# boundary: 12 o'clock with 오전/오후 and AM/PM
+@pytest.mark.parametrize("raw, expected", [
+    ("2026-11-09 오전 12:30", "2026-11-09 00:30"),
+    ("2026-11-09 오후 12:30", "2026-11-09 12:30"),
+    ("2026-11-09 AM 12:00", "2026-11-09 00:00"),
+    ("2026-11-09 12:00 PM", "2026-11-09 12:00"),
+])
+def test_normalize_time_twelve_o_clock(raw, expected):
+    assert normalize_time(raw) == expected
+
+
+# boundary: first and last hour of the 12-hour clock and the 24-hour clock
+@pytest.mark.parametrize("raw, expected", [
+    ("2026-11-09 오전 1:00", "2026-11-09 01:00"),
+    ("2026-11-09 오후 11:59", "2026-11-09 23:59"),
+    ("2026-11-09 00:00", "2026-11-09 00:00"),
+    ("2026-11-09 12:00", "2026-11-09 12:00"),
+    ("2026-11-09 23:59", "2026-11-09 23:59"),
+])
+def test_normalize_time_hour_limits(raw, expected):
+    assert normalize_time(raw) == expected
+
+
+# boundary: a leap day and the last minute of a year
+def test_normalize_time_leap_day_and_year_end():
+    assert normalize_time("2024.2.29 10:00") == "2024-02-29 10:00"
+    assert normalize_time("2026-12-31 23:59") == "2026-12-31 23:59"
+
+
+# error: with 오전/오후 or AM/PM the hour must be 1 to 12
+@pytest.mark.parametrize("raw", [
+    "2026-11-09 오후 14:05",
+    "2026-11-09 오전 0:30",
+    "2026-11-09 PM 13:00",
+    "2026-11-09 14:05 PM",
+])
+def test_normalize_time_rejects_hour_outside_1_to_12_with_marker(raw):
+    with pytest.raises(ValueError):
+        normalize_time(raw)
+
+
+# error: minutes must have two digits
+@pytest.mark.parametrize("raw", ["2026.11.9 2:5", "2026.11.9 오후 2:5"])
+def test_normalize_time_rejects_one_digit_minute(raw):
+    with pytest.raises(ValueError):
+        normalize_time(raw)
+
+
+# error: seconds are not supported
+@pytest.mark.parametrize("raw", ["2026-11-09 14:05:30", "2026-11-09 오후 2:05:30"])
+def test_normalize_time_rejects_seconds(raw):
+    with pytest.raises(ValueError):
+        normalize_time(raw)
+
+
+# error: a date or time that does not exist
+@pytest.mark.parametrize("raw", [
+    "2026.13.40 14:05",
+    "2026.2.29 14:05",
+    "2026.4.31 14:05",
+    "2026-00-10 10:00",
+    "2026-11-00 10:00",
+    "2026-11-09 14:60",
+    "2026-11-09 24:00",
+    "25/12/2026 14:05",
+])
+def test_normalize_time_rejects_nonexistent_date_or_time(raw):
+    with pytest.raises(ValueError):
+        normalize_time(raw)
+
+
+# error: formats that are not supported are not guessed
+@pytest.mark.parametrize("raw", [
+    "",
+    "   ",
+    "14:05",
+    "2026-11-09",
+    "2026-11-09T14:05",
+    "2026/11/09 14:05",
+    "11/09/26 14:05",
+    "Nov 9, 2026 2:05 PM",
+    "2026-11-09 14시 05분",
+    "내일 오후 2:05",
+])
+def test_normalize_time_rejects_unsupported_formats(raw):
+    with pytest.raises(ValueError):
+        normalize_time(raw)
+
+
+# error: two AM/PM markers, and 오전/오후 after the time
+@pytest.mark.parametrize("raw", [
+    "2026-11-09 오후 2:05 PM",
+    "2026-11-09 PM 2:05 AM",
+    "2026-11-09 2:05 오후",
+])
+def test_normalize_time_rejects_wrong_marker_use(raw):
+    with pytest.raises(ValueError):
+        normalize_time(raw)

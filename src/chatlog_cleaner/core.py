@@ -458,16 +458,29 @@ def mask_pii(text):
     return text
 
 
+def _converts(raw):
+    try:
+        normalize_time(raw)
+    except ValueError:
+        return False
+    return True
+
+
 def clean_chat(src, dst):
     """Run steps 1 to 6 on a chat log and write the result to a new file.
 
     The steps are ``load_chat``, ``parse_messages`` (default mode),
     ``normalize_time``, ``sort_messages``, ``remove_system_messages``
-    and ``mask_pii``, in this order. When ``normalize_time`` raises
+    and ``mask_pii``, in this order. If ``parse_messages`` leaves rows
+    unconfirmed (for example, when the time formats are mixed and no AI
+    model is installed), the file is read again in the project's own
+    format, ``[time] speaker: content``, and that result is used when
+    every time in it can be converted. Otherwise the result of
+    ``parse_messages`` is kept. When ``normalize_time`` raises
     ``ValueError`` for one message, only that message is skipped and a
     ``UserWarning`` is shown, so that one bad line does not stop the
-    whole file. A row that ``parse_messages`` could not confirm has an
-    empty ``time``, so it is skipped in the same way. The warning names
+    whole file. A row that is still unconfirmed has an empty ``time``,
+    so it is skipped in the same way. The warning names
     the time and the source lines, but not the text, so that personal
     data is not printed.
 
@@ -493,7 +506,12 @@ def clean_chat(src, dst):
     if os.path.abspath(src) == os.path.abspath(dst):
         raise ValueError("dst must differ from src")
 
-    messages = parse_messages(load_chat(src))
+    lines = load_chat(src)
+    messages = parse_messages(lines)
+    if any(message.get("status") for message in messages):
+        project = _parse_strict(list(_physical_lines(lines)))
+        if project and all(_converts(message["time"]) for message in project):
+            messages = project
 
     normalized = []
     for message in messages:

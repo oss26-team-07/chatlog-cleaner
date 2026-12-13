@@ -644,3 +644,18 @@ def test_clean_chat_refuses_same_file(tmp_path):
 def test_clean_chat_missing_file(tmp_path):
     with pytest.raises(FileNotFoundError):
         clean_chat(tmp_path / "no_such_file.txt", tmp_path / "clean.txt")
+
+
+# normal: the project's example file, with mixed time formats, a system
+# message and a message with two lines, is cleaned without an AI model
+def test_clean_chat_example_file(tmp_path):
+    dst = tmp_path / "clean.txt"
+    clean_chat(EXAMPLE_CHAT, dst)
+    assert dst.read_text(encoding="utf-8") == (
+        "[2026-11-09 14:05] 민수: 안녕하세요\n"
+        "[2026-11-09 14:06] 지은: 회의 시간: 3시\n"
+        "[2026-11-09 14:07] 지은: Hi, nice to meet you!\n"
+        "[2026-11-09 14:08] 민수: 연락처는 [PHONE]이고\n"
+        "메일은 [EMAIL]입니다.\n"
+        "[2026-11-09 14:10] 민수: OK, see you\n"
+    )

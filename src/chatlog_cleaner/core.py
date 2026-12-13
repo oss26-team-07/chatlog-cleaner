@@ -29,6 +29,7 @@ Out of scope:
 """
 
 import re
+from datetime import datetime
 
 from ._layout import infer_layout
 
@@ -259,7 +260,77 @@ def normalize_time(raw):
         >>> normalize_time("2026년 11월 9일 오전 9:30")
         '2026-11-09 09:30'
     """
-    raise NotImplementedError
+    raw = raw.strip()
+
+    date_patterns = [
+        (r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})", "ymd"),
+        (r"([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})", "ymd"),
+        (r"([0-9]{4})년\s*([0-9]{1,2})월\s*([0-9]{1,2})일", "ymd"),
+        (r"([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})", "mdy"),
+    ]
+
+    date_match = None
+    date_format = None
+    time_text = None
+
+    for pattern, fmt in date_patterns:
+        match = re.fullmatch(pattern + r"\s+(.+)", raw)
+
+        if match:
+            date_match = match
+            date_format = fmt
+            time_text = match.group(4)
+            break
+
+    if date_match is None:
+        raise ValueError(f"Unsupported time format: {raw}")
+
+    if date_format == "ymd":
+        year, month, day = map(int, date_match.group(1, 2, 3))
+    else:
+        month, day, year = map(int, date_match.group(1, 2, 3))
+
+    time_pattern = (
+        r"(?:(오전|오후|AM|PM)\s*)?"
+        r"([0-9]{1,2}):([0-9]{2})"
+        r"(?:\s*(AM|PM))?"
+    )
+
+    time_match = re.fullmatch(time_pattern, time_text, re.IGNORECASE)
+
+    if time_match is None:
+        raise ValueError(f"Unsupported time format: {raw}")
+
+    before, hour, minute, after = time_match.groups()
+
+    if before and after:
+        raise ValueError(f"Multiple AM/PM indicators: {raw}")
+
+    hour = int(hour)
+    minute = int(minute)
+
+    marker = before or after
+
+    if marker:
+        marker = marker.upper()
+
+        if not 1 <= hour <= 12:
+            raise ValueError(f"Invalid hour with AM/PM: {raw}")
+
+        if marker in ("오전", "AM"):
+            hour = hour % 12
+        else:
+            hour = hour % 12 + 12
+
+    try:
+        result = datetime(year, month, day, hour, minute)
+    except ValueError as exc:
+        raise ValueError(f"Invalid date or time: {raw}") from exc
+
+    return (
+        f"{result.year:04d}-{result.month:02d}-{result.day:02d} "
+        f"{result.hour:02d}:{result.minute:02d}"
+    )
 
 
 def sort_messages(messages):

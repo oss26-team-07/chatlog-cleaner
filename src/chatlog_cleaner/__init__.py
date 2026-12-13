@@ -1,5 +1,6 @@
 """chatlog_cleaner: clean multilingual chat logs and mask personal info."""
 from .core import (
+    clean_chat,
     load_chat,
     mask_pii,
     normalize_time,
@@ -15,4 +16,5 @@ __all__ = [
     "sort_messages",
     "remove_system_messages",
     "mask_pii",
+    "clean_chat",
 ]

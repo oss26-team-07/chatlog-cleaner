@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from chatlog_cleaner import _ai, load_chat, mask_pii, normalize_time, parse_messages, remove_system_messages, sort_messages
+from chatlog_cleaner import _ai, clean_chat, load_chat, mask_pii, normalize_time, parse_messages, remove_system_messages, sort_messages
 from chatlog_cleaner.core import _parse_strict, _physical_lines
 
 # ---------- mask_pii ----------
@@ -563,3 +563,84 @@ def test_normalize_time_rejects_unsupported_formats(raw):
 def test_normalize_time_rejects_wrong_marker_use(raw):
     with pytest.raises(ValueError):
         normalize_time(raw)
+
+
+# ---------- clean_chat ----------
+
+def write_chat(path, lines):
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+# normal: sorted by time, phone and email masked, input format kept
+def test_clean_chat_runs_all_steps(tmp_path):
+    src, dst = tmp_path / "chat.txt", tmp_path / "clean.txt"
+    write_chat(src, [
+        "[2026-11-09 14:07] 민수: 내 번호 010-1234-5678",
+        "[2026-11-09 14:05] 지은: 안녕",
+        "[2026-11-09 14:08] 민수: mail kim@example.com",
+    ])
+    assert clean_chat(src, dst) == dst
+    assert dst.read_text(encoding="utf-8") == (
+        "[2026-11-09 14:05] 지은: 안녕\n"
+        "[2026-11-09 14:07] 민수: 내 번호 [PHONE]\n"
+        "[2026-11-09 14:08] 민수: mail [EMAIL]\n"
+    )
+
+
+# normal: the original file is not changed
+def test_clean_chat_keeps_src(tmp_path):
+    src = tmp_path / "chat.txt"
+    write_chat(src, ["[2026-11-09 14:05] 민수: kim@example.com",
+                     "[2026-11-09 14:06] 지은: 010-1234-5678"])
+    before = src.read_bytes()
+    clean_chat(src, tmp_path / "clean.txt")
+    assert src.read_bytes() == before
+
+
+# wrong input: a time normalize_time rejects skips only that message
+def test_clean_chat_skips_bad_time_with_warning(tmp_path):
+    src, dst = tmp_path / "chat.txt", tmp_path / "clean.txt"
+    write_chat(src, [
+        "[2026-11-09 14:05] 민수: 남기기",
+        "[2026-11-09 25:00] 지은: 건너뛰기",
+        "[2026-11-09 14:06] 민수: 남기기2",
+    ])
+    with pytest.warns(UserWarning, match="25:00"):
+        clean_chat(src, dst)
+    assert dst.read_text(encoding="utf-8") == (
+        "[2026-11-09 14:05] 민수: 남기기\n"
+        "[2026-11-09 14:06] 민수: 남기기2\n"
+    )
+
+
+# boundary: the warning does not print the text, so no personal data leaks
+def test_clean_chat_warning_hides_text(tmp_path):
+    src = tmp_path / "chat.txt"
+    write_chat(src, ["[2026-11-09 14:05] 민수: 안녕",
+                     "[2026-11-09 25:00] 지은: 010-1234-5678"])
+    with pytest.warns(UserWarning) as record:
+        clean_chat(src, tmp_path / "clean.txt")
+    assert all("010-1234-5678" not in str(w.message) for w in record)
+
+
+# boundary: an empty file gives an empty file
+def test_clean_chat_empty_file(tmp_path):
+    src, dst = tmp_path / "chat.txt", tmp_path / "clean.txt"
+    src.write_text("", encoding="utf-8")
+    clean_chat(src, dst)
+    assert dst.read_text(encoding="utf-8") == ""
+
+
+# wrong input: dst must differ from src, so the original is never overwritten
+def test_clean_chat_refuses_same_file(tmp_path):
+    src = tmp_path / "chat.txt"
+    write_chat(src, ["[2026-11-09 14:05] 민수: 안녕"])
+    with pytest.raises(ValueError):
+        clean_chat(src, src)
+    assert src.read_text(encoding="utf-8") == "[2026-11-09 14:05] 민수: 안녕\n"
+
+
+# wrong input: a file that does not exist
+def test_clean_chat_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        clean_chat(tmp_path / "no_such_file.txt", tmp_path / "clean.txt")

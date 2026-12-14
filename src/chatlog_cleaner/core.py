@@ -14,7 +14,7 @@ Processing order:
     5. ``remove_system_messages``: drop join and leave notices.
     6. ``mask_pii``: mask the ``text`` of every message.
 
-Not provided yet:
+Running all steps:
     ``clean_chat(src, dst)``: runs steps 1 to 6 and writes the result
     to a new UTF-8 file in the input format, without changing the
     original file. ``normalize_time`` only raises ``ValueError`` and
@@ -28,7 +28,9 @@ Out of scope:
     numbers and emails; translation; images and file attachments.
 """
 
+import os
 import re
+import warnings
 from datetime import datetime
 
 from ._layout import infer_layout
@@ -454,3 +456,85 @@ def mask_pii(text):
     text = _EMAIL_RE.sub("[EMAIL]", text)
     text = _PHONE_RE.sub("[PHONE]", text)
     return text
+
+
+def _converts(raw):
+    try:
+        normalize_time(raw)
+    except ValueError:
+        return False
+    return True
+
+
+def clean_chat(src, dst):
+    """Run steps 1 to 6 on a chat log and write the result to a new file.
+
+    The steps are ``load_chat``, ``parse_messages`` (default mode),
+    ``normalize_time``, ``sort_messages``, ``remove_system_messages``
+    and ``mask_pii``, in this order. If ``parse_messages`` leaves rows
+    unconfirmed (for example, when the time formats are mixed and no AI
+    model is installed), the file is read again in the project's own
+    format, ``[time] speaker: content``, and that result is used when
+    every time in it can be converted. Otherwise the result of
+    ``parse_messages`` is kept. When ``normalize_time`` raises
+    ``ValueError`` for one message, only that message is skipped and a
+    ``UserWarning`` is shown, so that one bad line does not stop the
+    whole file. A row that is still unconfirmed has an empty ``time``,
+    so it is skipped in the same way. The warning names
+    the time and the source lines, but not the text, so that personal
+    data is not printed.
+
+    Each message is written in the input format,
+    ``[time] speaker: content``. A message with no speaker is written
+    as ``[time] content``. Only ``time``, ``speaker`` and ``text`` are
+    written. The file is written in UTF-8 with ``\\n`` line endings.
+    The original file is not modified.
+
+    Args:
+        src (str | os.PathLike): Path to the chat log to read.
+        dst (str | os.PathLike): Path of the new file to write. An
+            existing file at this path is replaced.
+
+    Returns:
+        str | os.PathLike: ``dst``, the path of the written file.
+
+    Raises:
+        ValueError: If ``src`` and ``dst`` are the same file.
+        FileNotFoundError: If ``src`` does not exist.
+        UnicodeDecodeError: If ``src`` is neither UTF-8 nor CP949.
+    """
+    if os.path.abspath(src) == os.path.abspath(dst):
+        raise ValueError("dst must differ from src")
+
+    lines = load_chat(src)
+    messages = parse_messages(lines)
+    if any(message.get("status") for message in messages):
+        project = _parse_strict(list(_physical_lines(lines)))
+        if project and all(_converts(message["time"]) for message in project):
+            messages = project
+
+    normalized = []
+    for message in messages:
+        try:
+            time = normalize_time(message["time"])
+        except ValueError:
+            where = message.get("source_lines")
+            warnings.warn(
+                f"skipped a message whose time cannot be converted: "
+                f"{message['time']!r}" + (f" (lines {where})" if where else ""),
+                stacklevel=2,
+            )
+            continue
+        normalized.append({**message, "time": time})
+
+    messages = remove_system_messages(sort_messages(normalized))
+
+    with open(dst, "w", encoding="utf-8", newline="\n") as file:
+        for message in messages:
+            text = mask_pii(message["text"])
+            speaker = message.get("speaker", "")
+            if speaker:
+                file.write(f"[{message['time']}] {speaker}: {text}\n")
+            else:
+                file.write(f"[{message['time']}] {text}\n")
+    return dst
